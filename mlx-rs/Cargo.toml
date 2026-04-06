@@ -24,7 +24,6 @@ mlx-internal-macros.workspace = true
 mlx-macros.workspace = true
 dyn-clone.workspace = true
 half.workspace = true
-mach-sys.workspace = true
 num-complex.workspace = true
 num_enum.workspace = true
 num-traits.workspace = true
@@ -35,6 +34,9 @@ thiserror.workspace = true
 libc.workspace = true
 parking_lot.workspace = true
 itertools.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+mach-sys.workspace = true
 
 # optional dependencies
 safetensors = { workspace = true, optional = true }

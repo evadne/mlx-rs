@@ -4,7 +4,9 @@ use crate::ops::indexing::TryIndexOp;
 use crate::utils::guard::Guarded;
 use crate::utils::IntoOption;
 use crate::{error::Result, Array, ArrayElement, Stream};
+#[cfg(target_vendor = "apple")]
 use mach_sys::mach_time;
+use std::time::{SystemTime, UNIX_EPOCH};
 use mlx_internal_macros::{default_device, generate_macro};
 use parking_lot::Mutex;
 use std::borrow::Cow;
@@ -55,7 +57,15 @@ pub struct RandomState {
 impl RandomState {
     /// Create a new random state with a time-based seed.
     pub fn new() -> Result<Self> {
+        #[cfg(target_vendor = "apple")]
         let now = unsafe { mach_time::mach_approximate_time() };
+
+        #[cfg(not(target_vendor = "apple"))]
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+
         Ok(Self { state: key(now)? })
     }
 

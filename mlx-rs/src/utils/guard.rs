@@ -604,7 +604,7 @@ impl Guard<f16> for float16_t {
     fn set_init_success(&mut self, _: bool) {}
 
     fn try_into_guarded(self) -> Result<f16, Exception> {
-        Ok(f16::from_bits(self.0))
+        Ok(f16::from_bits(self.bits_))
     }
 }
 
@@ -622,7 +622,7 @@ impl Guard<bf16> for bfloat16_t {
     fn set_init_success(&mut self, _: bool) {}
 
     fn try_into_guarded(self) -> Result<bf16, Exception> {
-        Ok(bf16::from_bits(self))
+        Ok(bf16::from_bits(self.bits_))
     }
 }
 
