@@ -1,9 +1,10 @@
 extern crate cmake;
 
 use cmake::Config;
-use std::{env, path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf, process::Command};
 
 /// Find the clang runtime library path dynamically using xcrun
+#[cfg(target_vendor = "apple")]
 fn find_clang_rt_path() -> Option<String> {
     // Use xcrun to find the active toolchain path
     let output = Command::new("xcrun")
@@ -44,14 +45,70 @@ fn find_clang_rt_path() -> Option<String> {
     None
 }
 
+
+fn patch_half_header_for_non_apple() -> Option<(PathBuf, String)> {
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let path = PathBuf::from("src/mlx-c/mlx/c/half.h");
+        let replacement = r#"/* Copyright © 2023-2024 Apple Inc. */
+
+#ifndef MLX_HALF_H
+#define MLX_HALF_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+#include "mlx/types/half_types.h"
+typedef mlx::core::float16_t float16_t;
+typedef mlx::core::bfloat16_t bfloat16_t;
+#define HAS_FLOAT16
+#define HAS_BFLOAT16
+extern "C" {
+#else
+#define HAS_FLOAT16
+typedef struct _MLX_Float16 {
+  uint16_t bits_;
+} float16_t;
+#define HAS_BFLOAT16
+typedef struct _MLX_BFloat16 {
+  uint16_t bits_;
+} bfloat16_t;
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
+"#;
+
+        let original = fs::read_to_string(&path).expect("read mlx half header");
+        if original != replacement {
+            fs::write(&path, replacement).expect("patch mlx half header for non-apple builds");
+            return Some((path, original));
+        }
+    }
+
+    None
+}
+
+fn restore_patched_file(patched: Option<(PathBuf, String)>) {
+    if let Some((path, original)) = patched {
+        fs::write(path, original).expect("restore mlx half header after non-apple build");
+    }
+}
+
 fn build_and_link_mlx_c() {
     let mut config = Config::new("src/mlx-c");
     config.very_verbose(true);
     config.define("CMAKE_INSTALL_PREFIX", ".");
 
-    // Use Xcode's clang to ensure compatibility with the macOS SDK
-    config.define("CMAKE_C_COMPILER", "/usr/bin/cc");
-    config.define("CMAKE_CXX_COMPILER", "/usr/bin/c++");
+    #[cfg(target_vendor = "apple")]
+    {
+        // Use Xcode's clang to ensure compatibility with the macOS SDK
+        config.define("CMAKE_C_COMPILER", "/usr/bin/cc");
+        config.define("CMAKE_CXX_COMPILER", "/usr/bin/c++");
+    }
 
     #[cfg(debug_assertions)]
     {
@@ -66,12 +123,12 @@ fn build_and_link_mlx_c() {
     config.define("MLX_BUILD_METAL", "OFF");
     config.define("MLX_BUILD_ACCELERATE", "OFF");
 
-    #[cfg(feature = "metal")]
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
     {
         config.define("MLX_BUILD_METAL", "ON");
     }
 
-    #[cfg(feature = "accelerate")]
+    #[cfg(all(feature = "accelerate", target_vendor = "apple"))]
     {
         config.define("MLX_BUILD_ACCELERATE", "ON");
     }
@@ -83,30 +140,42 @@ fn build_and_link_mlx_c() {
     println!("cargo:rustc-link-lib=static=mlx");
     println!("cargo:rustc-link-lib=static=mlxc");
 
+    #[cfg(target_vendor = "apple")]
     println!("cargo:rustc-link-lib=c++");
-    println!("cargo:rustc-link-lib=dylib=objc");
-    println!("cargo:rustc-link-lib=framework=Foundation");
 
-    #[cfg(feature = "metal")]
+    #[cfg(not(target_vendor = "apple"))]
+    println!("cargo:rustc-link-lib=stdc++");
+
+    #[cfg(not(target_vendor = "apple"))]
+    println!("cargo:rustc-link-lib=openblas");
+
+    #[cfg(target_vendor = "apple")]
     {
-        println!("cargo:rustc-link-lib=framework=Metal");
-    }
+        println!("cargo:rustc-link-lib=dylib=objc");
+        println!("cargo:rustc-link-lib=framework=Foundation");
 
-    #[cfg(feature = "accelerate")]
-    {
-        println!("cargo:rustc-link-lib=framework=Accelerate");
-    }
+        #[cfg(feature = "metal")]
+        {
+            println!("cargo:rustc-link-lib=framework=Metal");
+        }
 
-    // Link against Xcode's clang runtime for ___isPlatformVersionAtLeast symbol
-    // This is needed on macOS 26+ where the bundled LLVM runtime may be outdated
-    // See: https://github.com/conda-forge/llvmdev-feedstock/issues/244
-    if let Some(clang_rt_path) = find_clang_rt_path() {
-        println!("cargo:rustc-link-search={}", clang_rt_path);
-        println!("cargo:rustc-link-lib=static=clang_rt.osx");
+        #[cfg(feature = "accelerate")]
+        {
+            println!("cargo:rustc-link-lib=framework=Accelerate");
+        }
+
+        // Link against Xcode's clang runtime for ___isPlatformVersionAtLeast symbol
+        // This is needed on macOS 26+ where the bundled LLVM runtime may be outdated
+        // See: https://github.com/conda-forge/llvmdev-feedstock/issues/244
+        if let Some(clang_rt_path) = find_clang_rt_path() {
+            println!("cargo:rustc-link-search={}", clang_rt_path);
+            println!("cargo:rustc-link-lib=static=clang_rt.osx");
+        }
     }
 }
 
 fn main() {
+    let patched_half_header = patch_half_header_for_non_apple();
     build_and_link_mlx_c();
 
     // generate bindings
@@ -126,4 +195,6 @@ fn main() {
     bindings
         .write_to_file(out_path.join("bindings.rs"))
         .expect("Couldn't write bindings!");
+
+    restore_patched_file(patched_half_header);
 }
